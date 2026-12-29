@@ -217,8 +217,12 @@ extension Blackbird {
         
         internal let emptyInstance: (any BlackbirdModel)?
         
-        private static let resolvedTablesWithDatabases = Locked([Table: Set<Database.InstanceID>]())
-        private static let resolvedTableNamesInDatabases = Locked([Database.InstanceID: Set<String>]())
+        // One lock for both: _isAlreadyResolved compares them, and must never see one updated without the other.
+        private struct Resolved: Sendable {
+            var tablesWithDatabases: [Table: Set<Database.InstanceID>] = [:]
+            var tableNamesInDatabases: [Database.InstanceID: Set<String>] = [:]
+        }
+        private static let resolved = Locked(Resolved())
         
         public init(name: String, columns: [Column], primaryKeyColumnNames: [String] = ["id"], indexes: [Index] = [], fullTextSearchableColumns: [String: BlackbirdModelFullTextSearchableColumn], emptyInstance: any BlackbirdModel) {
             if columns.isEmpty { fatalError("No columns specified") }
@@ -330,8 +334,11 @@ extension Blackbird {
         }
 
         internal func _isAlreadyResolved<T>(type: T.Type, in database: Database) -> Bool {
-            let alreadyResolved = Self.resolvedTablesWithDatabases.withLock { $0[self]?.contains(database.id) ?? false }
-            if !alreadyResolved, Self.resolvedTableNamesInDatabases.withLock({ $0[database.id]?.contains(name) ?? false }) {
+            let (alreadyResolved, nameIsTaken) = Self.resolved.withLock {
+                if $0.tablesWithDatabases[self]?.contains(database.id) ?? false { return (true, true) }
+                return (false, $0.tableNamesInDatabases[database.id]?.contains(name) ?? false)
+            }
+            if !alreadyResolved, nameIsTaken {
                 fatalError("Multiple BlackbirdModel types cannot use the same table name (\"\(name)\") in one Database")
             }
             return alreadyResolved
@@ -434,14 +441,9 @@ extension Blackbird {
         // against the table failing with "no such table" (or hitting a pre-migration schema) for
         // the life of the connection.
         private func markResolved(database: Database) {
-            Self.resolvedTablesWithDatabases.withLock {
-                if $0[self] == nil { $0[self] = Set<Database.InstanceID>() }
-                $0[self]!.insert(database.id)
-            }
-
-            Self.resolvedTableNamesInDatabases.withLock {
-                if $0[database.id] == nil { $0[database.id] = Set<String>() }
-                $0[database.id]!.insert(name)
+            Self.resolved.withLock {
+                $0.tablesWithDatabases[self, default: []].insert(database.id)
+                $0.tableNamesInDatabases[database.id, default: []].insert(name)
             }
         }
     }

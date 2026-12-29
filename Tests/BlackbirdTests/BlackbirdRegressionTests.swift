@@ -603,4 +603,23 @@ extension BlackbirdRegressionTests {
         XCTAssertEqual(count, 2)
         await db.close()
     }
+
+    // MARK: Schema resolution
+
+    // Many tasks using a table for the first time at once. "Is this model resolved?" and "is its table name taken?" were
+    // read under separate locks, so a task that looked while another finished resolving the same model saw no and then
+    // yes, and stopped the process with "Multiple BlackbirdModel types cannot use the same table name".
+    func testFirstUseOfATableFromManyTasksAtOnce() async throws {
+        for _ in 0..<1_500 {
+            let db = try Blackbird.Database.inMemoryDatabase()
+            try await withThrowingTaskGroup(of: Void.self) { group in
+                // These keep asking, as a query does first, until the read below has resolved it. Asked once each, they
+                // almost never land in the gap.
+                for _ in 0..<6 { group.addTask { while !TestModel.table._isAlreadyResolved(type: TestModel.self, in: db) { await Task.yield() } } }
+                group.addTask { _ = try await TestModel.read(from: db, id: 1) }
+                try await group.waitForAll()
+            }
+            await db.close()
+        }
+    }
 }

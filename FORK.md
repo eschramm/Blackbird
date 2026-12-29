@@ -40,6 +40,14 @@ cache behavior precisely, and each rules out one of the alternatives:
 - `testUncommittedWritesAreNotVisibleInCache` — fails on stock upstream (publishes uncommitted rows)
 - `testCommittedTransactionPopulatesCache` — fails on fable's skip approach (cache never warms)
 
+### First use of a table from several tasks at once (2026-12)
+
+`_isAlreadyResolved` read "is this model resolved?" and "is its table name taken?" under separate locks, and
+`markResolved` wrote them the same way. A task that looked while another finished resolving the same model saw no and
+then yes, took it for two models sharing a name, and stopped the process with a `fatalError`. Both now sit under one
+lock (`BlackbirdSchema.swift`); two models that really share a name are still refused. Upstream has the same code.
+Covered by `testFirstUseOfATableFromManyTasksAtOnce`, which crashed every time without the fix.
+
 ### Value-conversion and crash-safety fixes (ported from `upstream/fable`, 2026-08)
 
 `Blackbird.swift` now matches `upstream/fable` exactly.
